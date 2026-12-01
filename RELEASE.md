@@ -1,6 +1,38 @@
 # Release checklist
 
-## Current candidate: 0.2.0 (not published)
+## Current candidate: 0.3.0 (not published)
+
+Models and permission modes for agents.
+
+- `dsh_list_models`: providers with their available models, reasoning
+  efforts, the default, and unavailable providers with the reason.
+- `dsh_set_session_model`, and `provider`/`model`/`reasoningEffort` on
+  `dsh_create_session`, through `session/selectModel`.
+- `dsh_list_permissions`, `dsh_set_session_permission`, and `permission` on
+  `dsh_create_session`, through `/permission <preset>` via `commands/execute`
+  (the GUI's own path).
+- `dsh_get_session_settings`: a session's model and permission mode.
+- Scoped keys with prompt access may switch model and permission mode
+  (including `danger-full-access`) of their own chats, by owner decision;
+  read-only keys may not. `commands/execute` joins the session prompt role,
+  confined by its `agentId` session lookup.
+- `dsh_read_session` shows only messages a person sent as user messages
+  (DSH also stores approval-change notices with role user).
+
+### Version matrix for 0.3.0 (2026-12-01, same tarball)
+
+| DSH | Page test | Live MCP/API | Scope isolation |
+|---|---|---|---|
+| 0.2.3-alpha.2 | 50/50 | 36/36 | 49/49 |
+| 0.2.2-rc.5 | 50/50 | 36/36 | 49/49 |
+| 0.2.1-rc.5 | 50/50 | 35/35 | 49/49 |
+| 0.2.0-rc.2 | 38/38 | 35/35 | scoped keys refused (403) |
+
+The disposable profiles have no model provider configured, so a successful
+model switch was exercised in unit tests and the failure path ("no available
+models", with the reason) live.
+
+## 0.2.0
 
 Adds multiple API keys with per-key scopes.
 

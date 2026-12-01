@@ -211,6 +211,7 @@ describe('message extraction from real page records', () => {
       { type: 'event', event: { seq: 9, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'ping' }] } } },
       { type: 'event', event: { seq: 10, type: 'user/message', data: { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>' }] } } },
       { type: 'event', event: { seq: 11, type: 'user/message', data: { role: 'user', source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: 'skills' }] } } },
+      { type: 'event', event: { seq: 11.5, type: 'user/message', data: { role: 'user', source: { kind: 'user-approval' }, content: [{ type: 'text', text: 'The user changed the approval policy' }] } } },
       { type: 'event', event: { seq: 12, type: 'assistant/message', data: { role: 'assistant', content: [{ type: 'text', text: 'pong' }] } } },
       { type: 'event', event: { seq: 13, type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'no API key' } } } } },
     ];
@@ -290,5 +291,97 @@ describe('schemas on DSH 0.2.0 (no precomputed jsonSchema)', () => {
     assert.deepEqual(schema.properties.request, { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] });
     const broken = inputSchemaFor({ parameters: [{ wire: 'x', source: 'json', codec: { create: () => { throw new Error('no'); } } }] });
     assert.deepEqual(broken.properties.x, {});
+  });
+});
+
+describe('models and permission modes', () => {
+  function harness() {
+    const bridge = fakeBridge();
+    const calls = bridge.calls;
+    const extra = [
+      { namespace: 'session', method: 'modelCatalog', parameters: [] },
+      { namespace: 'session', method: 'selectModel', parameters: [{ wire: 'request', source: 'json', codec: { jsonSchema: { type: 'object' } } }] },
+      { namespace: 'session', method: 'create', parameters: [{ wire: 'request', source: 'json', codec: { jsonSchema: { type: 'object' } } }] },
+      { namespace: 'llm', method: 'listProviders', parameters: [] },
+      { namespace: 'permissionPresets', method: 'catalog', parameters: [] },
+    ];
+    const list = [...bridge.list(), ...extra];
+    bridge.list = () => list;
+    const state = { preset: 'workspace-write', model: null };
+    const invoke = bridge.invoke;
+    bridge.invoke = async (ns, method, args) => {
+      const ep = `${ns}/${method}`;
+      if (ep === 'session/modelCatalog') return { default: { provider: 'ds', model: 'flash' }, routableProviders: ['ds'], groups: [{ id: 'ds', name: 'DeepSeek', models: [{ id: 'flash', name: 'Flash' }, { id: 'pro', name: 'Pro', reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'low', name: 'Low' }], defaultEffort: 'high' } }] }], failures: [{ id: 'oa', name: 'OpenAI', message: 'no key' }] };
+      if (ep === 'llm/listProviders') return [{ id: 'ds', name: 'DeepSeek' }, { id: 'oa', name: 'OpenAI' }, { id: 'acct', name: 'Account' }];
+      if (ep === 'permissionPresets/catalog') return { options: [{ value: 'read-only', name: 'read-only' }, { value: 'workspace-write', name: 'workspace-write' }, { value: 'danger-full-access', name: 'danger-full-access' }], defaultPreset: 'workspace-write' };
+      if (ep === 'commands/execute') { calls.push({ ns, method, args }); const name = args.line.split(' ')[1]; state.preset = name; return { commandId: 'c1', result: { kind: 'success', text: `preset ${name}` } }; }
+      if (ep === 'session/selectModel') { calls.push({ ns, method, args }); state.model = args.request; return { selected: { provider: args.request.provider, model: args.request.model, ...(args.request.reasoningEffort ? { reasoningEffort: args.request.reasoningEffort } : {}) } }; }
+      if (ep === 'session/create') { calls.push({ ns, method, args }); return { sessionId: 's9' }; }
+      if (ep === 'session/list') return [{ sessionId: 's1', projections: { values: { permissions: { currentValue: state.preset }, modelSelection: { next: state.model, lastUsed: null }, agentPreset: 'standard' } } }];
+      return invoke(ns, method, args);
+    };
+    bridge.list = () => [...list, { namespace: 'commands', method: 'execute', parameters: [] }];
+    return { bridge, calls, state };
+  }
+
+  it('lists providers with models, efforts, default and unavailable providers with reasons', async () => {
+    const { bridge } = harness();
+    const value = await runTool(bridge, 'dsh_list_models', {});
+    assert.deepEqual(value.default, { provider: 'ds', model: 'flash' });
+    assert.deepEqual(value.providers[0].models.map(m => m.model), ['flash', 'pro']);
+    assert.deepEqual(value.providers[0].models[1].reasoningEfforts, ['high', 'low']);
+    assert.deepEqual(value.unavailable.map(u => u.provider).sort(), ['acct', 'oa']);
+    assert.equal(value.unavailable.find(u => u.provider === 'oa').reason, 'no key');
+  });
+
+  it('switches a session model after validating it against the catalog', async () => {
+    const { bridge, calls } = harness();
+    const value = await runTool(bridge, 'dsh_set_session_model', { sessionId: 's1', provider: 'ds', model: 'pro', reasoningEffort: 'low' });
+    assert.deepEqual(value.selected, { provider: 'ds', model: 'pro', reasoningEffort: 'low' });
+    assert.deepEqual(calls.at(-1).args.request, { sessionId: 's1', provider: 'ds', model: 'pro', reasoningEffort: 'low' });
+    await assert.rejects(runTool(bridge, 'dsh_set_session_model', { sessionId: 's1', provider: 'oa', model: 'x' }), /no available models: no key/);
+    await assert.rejects(runTool(bridge, 'dsh_set_session_model', { sessionId: 's1', provider: 'ds', model: 'nope' }), /Available: flash, pro/);
+    await assert.rejects(runTool(bridge, 'dsh_set_session_model', { sessionId: 's1', provider: 'ds', model: 'pro', reasoningEffort: 'max' }), /Available: high, low/);
+  });
+
+  it('changes permission mode through /permission and validates the preset', async () => {
+    const { bridge, calls, state } = harness();
+    const value = await runTool(bridge, 'dsh_set_session_permission', { sessionId: 's1', permission: 'danger-full-access' });
+    assert.equal(value.permission, 'danger-full-access');
+    assert.deepEqual(calls.at(-1).args, { agentId: 's1', line: '/permission danger-full-access', submittedAttachments: [] });
+    assert.equal(state.preset, 'danger-full-access');
+    await assert.rejects(runTool(bridge, 'dsh_set_session_permission', { sessionId: 's1', permission: 'full-access' }), /Available: read-only, workspace-write, danger-full-access/);
+    await assert.rejects(runTool(bridge, 'dsh_set_session_permission', { sessionId: 's1', permission: 'read-only; rm -rf /' }), /Unknown permission preset/);
+  });
+
+  it('reads a session model and permission', async () => {
+    const { bridge } = harness();
+    const before = await runTool(bridge, 'dsh_get_session_settings', { sessionId: 's1' });
+    assert.deepEqual(before.model, { provider: 'ds', model: 'flash', harnessDefault: true });
+    assert.equal(before.permission, 'workspace-write');
+    await runTool(bridge, 'dsh_set_session_model', { sessionId: 's1', provider: 'ds', model: 'pro' });
+    assert.equal((await runTool(bridge, 'dsh_get_session_settings', { sessionId: 's1' })).model.model, 'pro');
+  });
+
+  it('creates a session with a model and permission, reporting partial failures', async () => {
+    const { bridge, calls } = harness();
+    const ok = await runTool(bridge, 'dsh_create_session', { cwd: '/w', provider: 'ds', model: 'pro', permission: 'read-only' });
+    assert.equal(ok.sessionId, 's9');
+    assert.equal(ok.model.model, 'pro');
+    assert.equal(ok.permission, 'read-only');
+    assert.deepEqual(calls.find(c => c.method === 'create').args.request, { cwd: '/w' });
+    const partial = await runTool(bridge, 'dsh_create_session', { cwd: '/w', provider: 'ds', model: 'nope', permission: 'bogus' });
+    assert.equal(partial.sessionId, 's9');
+    assert.match(partial.modelError, /not available/);
+    assert.match(partial.permissionError, /Unknown permission preset/);
+    await assert.rejects(runTool(bridge, 'dsh_create_session', { cwd: '/w', provider: 'ds' }), /together/);
+  });
+
+  it('read-only scoped keys do not get the switching tools', () => {
+    const names = listTools({ ...fakeBridge(), caller: { mode: 'scoped', access: 'read' } }).map(t => t.name);
+    assert.ok(names.includes('dsh_list_models') && names.includes('dsh_list_permissions') && names.includes('dsh_get_session_settings'));
+    assert.ok(!names.includes('dsh_set_session_model') && !names.includes('dsh_set_session_permission'));
+    const prompt = listTools({ ...fakeBridge(), caller: { mode: 'scoped', access: 'prompt' } }).map(t => t.name);
+    assert.ok(prompt.includes('dsh_set_session_model') && prompt.includes('dsh_set_session_permission'));
   });
 });

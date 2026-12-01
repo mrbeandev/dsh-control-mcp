@@ -87,9 +87,11 @@ What a scoped key can reach:
 
 | | Read only | Read and prompt |
 |---|---|---|
-| Model and provider catalogs, agent presets | ✅ | ✅ |
+| Provider and model catalogs, permission presets, agent presets | ✅ | ✅ |
 | Its chats: list, history, state, wait, follow, goals, commands, skills, terminal list | ✅ | ✅ |
-| Its chats: send prompts, steer, stop, rename, choose model, edit queue, upload attachments | — | ✅ |
+| Its chats: send prompts, steer, stop, rename, edit queue, upload attachments, run slash commands | — | ✅ |
+| Its chats: switch model (provider, model, reasoning effort) | — | ✅ |
+| Its chats: change permission mode, **including `danger-full-access`** | — | ✅ |
 | Start new chats inside its workspaces | — | ✅ |
 | Other chats and workspaces | ❌ invisible | ❌ invisible |
 | Plugins, settings, credentials, accounts, schedules, jobs, terminals (create), workspace create/delete | ❌ | ❌ |
@@ -147,24 +149,42 @@ Use the address of *your* DSH web server; the plugin page fills it in for you.
 
 | Tool | What it does |
 |---|---|
-| `dsh_overview` | Version, control mode, namespaces and endpoint counts. Start here. |
+| `dsh_overview` | Version, control mode, the calling key, namespaces and endpoint counts. Start here. |
 | `dsh_list_sessions` | Sessions with id, title, directory and running state. |
-| `dsh_create_session` | New session in a directory or workspace, optionally with an agent preset. |
+| `dsh_create_session` | New session in a directory or workspace, optionally with an agent preset, a **model** (`provider`, `model`, `reasoningEffort`) and a **permission mode** (`permission`). |
 | `dsh_send_prompt` | Send a message (`queue` or `steer`); with `wait: true`, return the reply. |
 | `dsh_wait_session` | Wait until a session is idle or needs input. |
 | `dsh_read_session` | Latest messages as role/text pairs (or raw page records). |
 | `dsh_cancel_session` | Stop the running turn. |
+| `dsh_get_session_settings` | A session's current model and permission mode. |
+| `dsh_list_models` | Every provider with the models it can serve now, reasoning efforts, the default, and providers that are unavailable with the reason (e.g. no API key). |
+| `dsh_set_session_model` | Switch a session's provider/model/reasoning effort, like its model picker. |
+| `dsh_list_permissions` | Permission presets this harness offers (`read-only`, `workspace-write`, `danger-full-access`, …). |
+| `dsh_set_session_permission` | Switch a session's permission mode, like `/permission` in its composer. |
 | `dsh_list_workspaces` | Workspaces with ids, paths and sessions. |
-| `dsh_list_models` | Every model the harness can route to. |
-| `dsh_list_plugins` | Plugins and their state. |
-| `dsh_list_endpoints` | Every harness endpoint, filterable, optionally with JSON Schemas. |
+| `dsh_list_plugins` | Plugins and their state (full-access keys). |
+| `dsh_list_endpoints` | Every endpoint the calling key can reach, filterable, optionally with JSON Schemas. |
 | `dsh_describe_endpoint` | One endpoint's argument schema. |
 | `dsh_call` | Call any unary endpoint, e.g. `pluginManager/setPluginEnabled`. |
 | `dsh_stream` | Read a stream endpoint (e.g. `job/list`) for a bounded time. |
 
-**One MCP tool per endpoint** on the plugin page also lists every endpoint (150–220 depending on DSH version and plugins) as its own `dsh__<namespace>__<method>` tool. Many clients handle the 14 tools above better.
+**One MCP tool per endpoint** on the plugin page also lists every endpoint (150–220 depending on DSH version and plugins) as its own `dsh__<namespace>__<method>` tool. Many clients handle the tools above better.
 
-In read-only mode, write tools are hidden and write calls are refused.
+In read-only mode, and for read-only scoped keys, write tools are hidden and write calls are refused.
+
+### Models and permission modes
+
+```text
+dsh_list_models                          → providers[].models[] (+ unavailable[] with reasons)
+dsh_create_session { cwd, provider, model, reasoningEffort?, permission? }
+dsh_set_session_model { sessionId, provider, model, reasoningEffort? }
+dsh_list_permissions                     → presets[] and defaultPreset
+dsh_set_session_permission { sessionId, permission: "danger-full-access" }
+```
+
+Values are checked against the live catalogs first, so a typo gets a clear error listing what is available. The calls are the ones the GUI makes (`session/modelCatalog`, `session/selectModel`, `permissionPresets/catalog`, and `/permission` through `commands/execute`), so the GUI shows the change at once.
+
+**`danger-full-access` lets that chat's agent run any command on this machine.** Any key with prompt access may set it on its own chats (full-access keys on any chat); read-only keys cannot. Use a read-only key, or the plugin's read-only mode, for clients that should never raise a chat's permissions.
 
 ## HTTP API
 

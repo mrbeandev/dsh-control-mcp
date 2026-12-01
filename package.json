@@ -1,6 +1,6 @@
 {
   "name": "dsh-control-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Control DeepSeek Harness itself from MCP clients and an opt-in HTTP API, with multiple API keys scoped to chosen workspaces and chats.",
   "author": "mrbeandev and contributors",
   "license": "MIT",

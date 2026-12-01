@@ -154,6 +154,24 @@ try {
   check('workspace key: refused changing a session in another workspace', promptB.status === 403);
   const cancelOwn = await r2('session/cancel', { request: { sessionId: a1 } });
   check('prompt key: may cancel in its scope', cancelOwn.status === 200, `${cancelOwn.status} ${cancelOwn.body?.error?.code ?? ''}`);
+  // Permission mode and model, inside and outside scope.
+  const m2 = mcpTool(k2.token);
+  const permIn = await m2('dsh_set_session_permission', { sessionId: a1, permission: 'danger-full-access' });
+  const settingsIn = await m2('dsh_get_session_settings', { sessionId: a1 });
+  check('prompt key: may change permission mode of its own chat', !permIn.isError && settingsIn.value?.permission === 'danger-full-access', permIn.isError ? permIn.text.slice(0, 120) : settingsIn.value?.permission);
+  await m2('dsh_set_session_permission', { sessionId: a1, permission: 'workspace-write' });
+  const permOut = await m2('dsh_set_session_permission', { sessionId: b1, permission: 'danger-full-access' });
+  const ownerViewB = await mcpTool(ownerToken)('dsh_get_session_settings', { sessionId: b1 });
+  check('prompt key: refused changing permission of another workspace\'s chat', permOut.isError && ownerViewB.value?.permission !== 'danger-full-access', permOut.text.slice(0, 100));
+  const cmdOut = await r2('commands/execute', { agentId: b1, line: '/permission danger-full-access', submittedAttachments: [] });
+  check('prompt key: raw commands/execute on another chat refused', cmdOut.status === 403, `${cmdOut.status}`);
+  const models2 = await m2('dsh_list_models', {});
+  check('scoped key: may list providers and models', !models2.isError && Array.isArray(models2.value?.providers));
+  const modelOut = await r2('session/selectModel', { request: { sessionId: b1, provider: 'deepseek-official', model: 'deepseek-flash' } });
+  check('prompt key: refused switching the model of another chat', modelOut.status === 403, `${modelOut.status}`);
+  const permRead = await m1('dsh_set_session_permission', { sessionId: a1, permission: 'danger-full-access' });
+  const cmdRead = await r1('commands/execute', { agentId: a1, line: '/permission danger-full-access', submittedAttachments: [] });
+  check('read key: refused changing permission even of its own chat', permRead.isError && cmdRead.status === 403, `${cmdRead.status}`);
 
   // ── lifecycle ──
   await owner('PATCH', `/keys/${k2.key.id}`, { workspaces: [], sessions: [a2] });

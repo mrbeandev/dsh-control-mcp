@@ -80,15 +80,46 @@ try {
   check('workspace/create', !workspace.isError, workspace.isError ? workspace.text : '');
   const workspaces = await tool('dsh_list_workspaces');
   check('dsh_list_workspaces sees it', !workspaces.isError && workspaces.text.includes(scratch.split('/').pop()));
-  const created = await tool('dsh_create_session', { cwd: scratch });
+  const created = await tool('dsh_create_session', { cwd: scratch, permission: 'read-only' });
   const sessionId = created.value?.sessionId ?? created.value?.session?.sessionId ?? created.value?.id;
   check('dsh_create_session', !created.isError && typeof sessionId === 'string', created.isError ? created.text : sessionId);
+  check('dsh_create_session applied the requested permission', created.value?.permission === 'read-only', created.value?.permissionError ?? '');
   if (sessionId) {
     const hasState = (await tool('dsh_list_endpoints', { query: 'session/state' })).value?.endpoints?.some(row => row.endpoint === 'session/state');
     if (hasState) {
       const state = await tool('dsh_call', { endpoint: 'session/state', args: { request: { sessionId } } });
       check('session/state on the new session', !state.isError, state.isError ? state.text : `cursor ${state.value?.cursor}`);
     } else console.log('ℹ session/state not offered by this DSH version; skipped');
+    // ── permission mode ──
+    const perms = await tool('dsh_list_permissions');
+    const presetNames = (perms.value?.presets ?? []).map(p => p.value);
+    check('dsh_list_permissions', !perms.isError && presetNames.length > 0, presetNames.join(', '));
+    const before = await tool('dsh_get_session_settings', { sessionId });
+    check('dsh_get_session_settings reports permission and model', !before.isError && typeof before.value?.permission === 'string' && before.value?.model !== undefined, `${before.value?.permission}, ${JSON.stringify(before.value?.model)}`);
+    const target = presetNames.find(name => name !== before.value?.permission && /full/.test(name)) ?? presetNames.find(name => name !== before.value?.permission);
+    if (target) {
+      const changed = await tool('dsh_set_session_permission', { sessionId, permission: target });
+      const after = await tool('dsh_get_session_settings', { sessionId });
+      check(`dsh_set_session_permission → ${target}`, !changed.isError && after.value?.permission === target, changed.isError ? changed.text : after.value?.permission);
+      const back = await tool('dsh_set_session_permission', { sessionId, permission: before.value.permission });
+      check('permission switched back', !back.isError);
+    }
+    const badPerm = await tool('dsh_set_session_permission', { sessionId, permission: 'no-such-preset' });
+    check('unknown permission preset is a clear error', badPerm.isError && /Available:/.test(badPerm.text));
+    // ── models ──
+    const catalogTool = await tool('dsh_list_models');
+    check('dsh_list_models lists providers or explains why none', !catalogTool.isError && Array.isArray(catalogTool.value?.providers) && Array.isArray(catalogTool.value?.unavailable) && (catalogTool.value.providers.length + catalogTool.value.unavailable.length) > 0, `${catalogTool.value?.providers?.length} with models, ${catalogTool.value?.unavailable?.length} unavailable`);
+    const firstModel = catalogTool.value?.providers?.find(p => p.models.length > 0);
+    if (firstModel) {
+      const chosen = firstModel.models.at(-1);
+      const set = await tool('dsh_set_session_model', { sessionId, provider: firstModel.provider, model: chosen.model });
+      const now = await tool('dsh_get_session_settings', { sessionId });
+      check(`dsh_set_session_model → ${firstModel.provider}/${chosen.model}`, !set.isError && now.value?.model?.model === chosen.model, set.isError ? set.text : '');
+    } else {
+      const unavailable = catalogTool.value?.unavailable?.[0];
+      const refused = unavailable ? await tool('dsh_set_session_model', { sessionId, provider: unavailable.provider, model: 'anything' }) : undefined;
+      check('model switch to an unconfigured provider is a clear error', refused === undefined || (refused.isError && /no available models/.test(refused.text)), refused?.text?.slice(0, 120));
+    }
     const renamed = await tool('dsh_call', { endpoint: 'session/rename', args: { request: { sessionId, title: 'dsh-control-mcp smoke' } } });
     check('session/rename', !renamed.isError, renamed.isError ? renamed.text : '');
     if (process.env.DSH_SMOKE_NO_PROMPT !== '1') {
